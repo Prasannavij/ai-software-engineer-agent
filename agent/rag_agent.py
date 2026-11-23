@@ -1,15 +1,34 @@
+from pathlib import Path
 
-from rag.retriever import Retriever
-from agent.llm_client import MODEL_NAME
 import ollama
+
+from agent.llm_client import MODEL_NAME
+from rag.document_loader import load_documents
+from rag.retriever import Retriever
 
 
 class RAGAgent:
-    def __init__(self, relevance_threshold: float = 0.45):
-        self.retriever = Retriever()
+    def __init__(self, relevance_threshold: float = 0.45, project_root: str | Path | None = None):
+        self.project_root = Path(project_root).resolve() if project_root is not None else Path(__file__).resolve().parents[1]
+        self.persist_directory = self.project_root / ".agent_store" / "chroma_db"
+        self.retriever = Retriever(persist_directory=self.persist_directory)
         self.relevance_threshold = relevance_threshold
+        self._indexed = False
+
+    def _ensure_indexed(self) -> None:
+        if self._indexed:
+            return
+        try:
+            documents = load_documents(self.project_root)
+        except FileNotFoundError:
+            self._indexed = True
+            return
+        if documents:
+            self.retriever.index_documents(documents)
+        self._indexed = True
 
     def ask(self, question: str, top_k: int = 5) -> str:
+        self._ensure_indexed()
 
         # 1. Retrieve relevant project information
         results = self.retriever.retrieve(

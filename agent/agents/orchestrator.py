@@ -9,23 +9,24 @@ from agent.agents.reviewer_agent import ReviewerAgent
 
 class SoftwareEngineerOrchestrator:
 
-    def __init__(self):
+    def __init__(self, project_root: str | Path | None = None):
+        self.project_root = Path(project_root).resolve() if project_root is not None else Path(__file__).resolve().parents[2]
         self.planner = PlannerAgent()
-        self.researcher = ResearchAgent()
+        self.researcher = ResearchAgent(project_root=self.project_root)
         self.coder = CodingAgent()
         self.reviewer = ReviewerAgent()
 
 
-    def run(self, task: str, source_file: str) -> dict:
+    def run(self, task: str, source_file: str, project_root: str | Path | None = None) -> dict:
         if not task.strip():
             raise ValueError("Task cannot be empty.")
 
         print("\nReading existing source code...")
 
-        project_root = Path(__file__).resolve().parents[2]
-        file_path = (project_root / source_file).resolve()
+        root = Path(project_root).resolve() if project_root is not None else self.project_root
+        file_path = (root / source_file).resolve()
 
-        if not file_path.is_relative_to(project_root):
+        if not file_path.is_relative_to(root):
             raise ValueError("Access outside project directory is not allowed.")
 
         if not file_path.is_file():

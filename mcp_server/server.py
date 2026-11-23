@@ -1,9 +1,13 @@
 
 from pathlib import Path
+
 from mcp.server.mcpserver import MCPServer
+
+from agent.rag_agent import RAGAgent
 
 # Initialize MCP server
 mcp = MCPServer("AI Software Engineer Tools")
+server = mcp
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -15,6 +19,14 @@ IGNORED_DIRS = {
     "chroma_db",
     "node_modules",
 }
+
+
+@mcp.tool()
+def ask_project_question(question: str) -> str:
+    """Answer a project question using the project knowledge index."""
+    if not question or not question.strip():
+        raise ValueError("question must not be empty")
+    return RAGAgent().ask(question)
 
 
 @mcp.tool()
@@ -38,10 +50,12 @@ def read_project_file(filename: str) -> str:
     """Read a text file from the project workspace."""
 
     root = PROJECT_ROOT.resolve()
-    file_path = (root / filename).resolve()
+    try:
+        file_path = (root / filename).resolve().relative_to(root)
+    except ValueError:
+        return "Error: Access outside the project workspace is forbidden."
 
-    if not file_path.is_relative_to(root):
-        return "Error: Access outside project directory is not allowed."
+    file_path = (root / filename).resolve()
 
     if not file_path.is_file():
         return f"Error: File not found: {filename}"
@@ -63,5 +77,9 @@ def read_project_file(filename: str) -> str:
         return "Error: File is not valid UTF-8 text."
 
 
-if __name__ == "__main__":
+def run() -> None:
     mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    run()

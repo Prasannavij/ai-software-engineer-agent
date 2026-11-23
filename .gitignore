@@ -1,12 +1,49 @@
-chroma_db/*
-!chroma_db/.gitkeep
+# Python environments and caches
 venv/
+.venv/
+env/
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+
+# Local/vector database data
+chroma_db/*
+!chroma_db/.gitkeep
+.agent_store/
+*.sqlite
+*.sqlite3
+*.db
+
+# Streamlit local secrets
+.streamlit/secrets.toml
+
+# Environment variables and credentials
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 *.p12
 *.pfx
 credentials.json
+secrets.json
+
+# Node.js
+node_modules/
+dist/
+build/
+.next/
+coverage/
+
+# IDE and editor files
+.vscode/
+.idea/
+*.code-workspace
+
+# Logs and OS metadata
+*.log
+.DS_Store
+Thumbs.db

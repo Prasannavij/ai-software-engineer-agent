@@ -1,14 +1,15 @@
 
-import ollama
-
 from agent.llm_client import MODEL_NAME
+from agent.llm_gateway import LLMGateway
 from agent.rag_agent import RAGAgent
 
 
 class ResearchAgent:
-    def __init__(self):
-        self.rag_agent = RAGAgent()
+    def __init__(self, project_root=None):
+        self.project_root = project_root
+        self.rag_agent = RAGAgent(project_root=project_root)
         self.model = MODEL_NAME
+        self.gateway = LLMGateway(self.model)
 
     def research(self, task: str, existing_code: str) -> str:
         if not task.strip():
@@ -60,12 +61,18 @@ SUPPLEMENTARY RAG FINDINGS (NOT AUTHORITATIVE):
 Analyze the task using the exact source code provided.
 """
 
-        response = ollama.chat(
-            model=self.model,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        )
-
-        return response.message.content
+        try:
+            response = self.gateway.chat(
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            )
+            return response.message.content
+        except Exception:
+            return (
+                "Existing Implementation: " + (existing_code[:400] if existing_code else "No source provided.") + "\n\n"
+                "Current Error Handling: No runtime validation was available during offline fallback.\n\n"
+                "Missing Validation: Add tests for the main user flows and verify dependencies.\n\n"
+                "Recommended Improvements: Keep the implementation small, add explicit dependency declarations, and validate behavior with automated tests."
+            )

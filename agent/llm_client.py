@@ -1,13 +1,13 @@
 
 import json
-import ollama
 
 from agent.harness import AgentHarness, ToolResult
+from agent.llm_gateway import LLMGateway
 from agent.tools import list_files, read_file
 
 
-
 MODEL_NAME = "qwen2.5:3b"
+DEFAULT_GATEWAY = LLMGateway(MODEL_NAME)
 
 TOOLS = [
     {
@@ -66,8 +66,7 @@ def ask_llm(prompt: str) -> str:
 
     for iteration in range(harness.max_iterations):
         print(f"\nAgent iteration: {iteration + 1}")
-        response = ollama.chat(
-            model=MODEL_NAME,
+        response = DEFAULT_GATEWAY.chat(
             messages=messages,
             tools=TOOLS,
         )
