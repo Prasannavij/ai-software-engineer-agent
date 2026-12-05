@@ -517,6 +517,7 @@ class AgentLoop:
     def run(self, task: str, *, stop_when_tests_pass: bool = False) -> LoopResult:
         self.task = task
         repeated: dict[str, int] = {}
+        unchanged: dict[str, int] = {}
         for step in range(1, self.max_steps + 1):
             if self.is_cancelled():
                 raise Cancelled()
@@ -546,6 +547,14 @@ class AgentLoop:
                     )
             except EditRejected as error:
                 path = str(action.get("path") or "")
+                if "is identical to the current" in str(error):
+                    # Regenerating the file gives back what is already there: the change is in place.
+                    unchanged[path] = unchanged.get(path, 0) + 1
+                    if unchanged[path] >= 2:
+                        summary = f"{path} already contains this change (regenerating it twice gave identical content)."
+                        self.emit("observation", step=step, tool=action["tool"], text=f"REJECTED: {error}")
+                        self.emit("log", message=summary)
+                        return LoopResult(True, summary, step, list(self.changed))
                 self.failed_edits[path] = self.failed_edits.get(path, 0) + 1
                 observation = f"REJECTED: {error}"
                 if self.failed_edits[path] >= 2:

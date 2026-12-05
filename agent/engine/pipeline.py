@@ -26,6 +26,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.types import interrupt
 
 from agent.engine.agent_loop import AgentLoop, Cancelled
+from agent.engine.builder import build_project, plan_files, step_label
 from agent.engine.project_info import ProjectInfo, detect, repo_map
 from agent.engine.verify import failure_report, verify
 from agent.engine.workspace import Workspace, truncate
@@ -44,6 +45,7 @@ class RunState(TypedDict, total=False):
     max_fix_rounds: int
     info: dict
     plan: list[str]
+    file_plan: list[dict]
     step_results: list[dict]
     verification: dict
     fix_rounds: int
@@ -145,13 +147,16 @@ def plan_node(state: RunState) -> RunState:
     workspace = _workspace(state)
     info = ProjectInfo(**state["info"])
     if state["mode"] == "create":
-        extra = (
-            "This is a NEW project in an empty folder. Plan one task per file. Include a task to write unit tests "
-            "in tests/ (runnable with python -m unittest or pytest, without a display or network) and a task to "
-            "write README.md with how to run it. Add requirements.txt only if third-party packages are needed."
-        )
-    else:
-        extra = "This is an EXISTING project. Change only what the request needs; reuse existing code."
+        try:
+            files = plan_files(ctx.gateway, state["instruction"])
+        except LLMGatewayError as error:
+            ctx.emit("error", message=f"Planning the files failed, working from the request as one task: {error}")
+            ctx.emit("plan", steps=[state["instruction"]])
+            return {"plan": [state["instruction"]], "file_plan": []}
+        steps = [step_label(item) for item in files]
+        ctx.emit("plan", steps=steps, files=files)
+        return {"plan": steps, "file_plan": files}
+    extra = "This is an EXISTING project. Change only what the request needs; reuse existing code."
     user = f"REQUEST:\n{state['instruction']}\n\n{extra}\n\n{_context_block(workspace, info)}"
     try:
         steps = ctx.gateway.complete_json(
@@ -175,6 +180,17 @@ def execute_node(state: RunState) -> RunState:
     ctx = _ctx(state)
     workspace = _workspace(state)
     info = ProjectInfo(**state["info"])
+    if state["mode"] == "create" and state.get("file_plan"):
+        ctx.emit("phase", phase="execute", message="Writing the project, one file at a time")
+        results = build_project(
+            workspace,
+            ctx.gateway,
+            instruction=state["instruction"],
+            plan=state["file_plan"],
+            emit=ctx.emit,
+            is_cancelled=ctx.is_cancelled,
+        )
+        return {"step_results": results, "info": detect(workspace).to_dict()}
     results: list[dict] = []
     for index, step in enumerate(state.get("plan", []), start=1):
         _check_cancel(state)

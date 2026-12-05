@@ -1,0 +1,216 @@
+"""Create mode: write a new project file by file, deterministically.
+
+Small models are good at "write this one file" but poor at deciding when a
+task is done: in an open-ended tool loop they keep rewriting files they have
+already written. So for a new project the engine drives the work itself:
+
+1. The model proposes a file plan: paths and what each file contains.
+2. The engine orders it (dependencies first, then the entry point, tests,
+   README) and writes each file exactly once, giving every file the full code
+   of the files written before it, so names and signatures line up.
+3. Verification and the fix loop then repair whatever does not work.
+"""
+
+from __future__ import annotations
+
+import difflib
+import re
+from pathlib import PurePosixPath
+from typing import Any, Callable
+
+from agent.engine.agent_loop import Cancelled, CodeWriter
+from agent.engine.workspace import Workspace, truncate
+from agent.llm_gateway import LLMGateway, LLMGatewayError
+
+MAX_FILES = 10
+CONTEXT_BUDGET = 14000
+
+FILE_PLAN_SYSTEM = (
+    "You design a small, complete software project for a junior engineer. List every file to create. "
+    "Keep it small: usually 2 to 6 files. For each file give its path relative to the project folder and a "
+    "precise purpose: the functions or classes it defines, with names and arguments, and what they do. "
+    "Put unit tests in tests/ (one test file per module is enough). Include README.md. Include requirements.txt "
+    "only if third-party packages are needed. Reply with JSON: "
+    '{"files": [{"path": "...", "purpose": "..."}]}.'
+)
+
+FILE_PLAN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "files": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}, "purpose": {"type": "string"}},
+                "required": ["path", "purpose"],
+            },
+        }
+    },
+    "required": ["files"],
+}
+
+_BAD_PATH = re.compile(r"(^/|^[A-Za-z]:|(^|/)\.\.(/|$)|[<>|*?\"])")
+
+
+def _clean_path(raw: str) -> str:
+    path = str(raw).strip().strip("`'\" ").replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
+def _is_test(path: str) -> bool:
+    name = PurePosixPath(path).name
+    return path.startswith("tests/") or name.startswith("test_") or name.endswith("_test.py")
+
+
+def _order_key(item: dict) -> tuple[int, int]:
+    path = item["path"]
+    name = PurePosixPath(path).name.lower()
+    if name in {"requirements.txt", "pyproject.toml", "package.json"}:
+        rank = 0
+    elif _is_test(path):
+        rank = 3
+    elif name in {"main.py", "app.py", "cli.py", "__main__.py", "index.js", "main.js"}:
+        rank = 2
+    elif name.endswith((".md", ".rst", ".txt")):
+        rank = 4
+    else:
+        rank = 1
+    return rank, item["index"]
+
+
+def validate_file_plan(value: Any) -> list[dict]:
+    files = value.get("files") if isinstance(value, dict) else None
+    if not isinstance(files, list) or not files:
+        raise ValueError('expected {"files": [{"path": "...", "purpose": "..."}]} with at least one file')
+    plan: list[dict] = []
+    seen: set[str] = set()
+    for index, item in enumerate(files):
+        if not isinstance(item, dict):
+            raise ValueError("each file must be an object with path and purpose")
+        path = _clean_path(item.get("path", ""))
+        if not path or _BAD_PATH.search(path) or path.endswith("/"):
+            raise ValueError(f"invalid path {item.get('path')!r}: use a relative file path such as src/app.py")
+        if path in seen:
+            continue
+        seen.add(path)
+        plan.append({"path": path, "purpose": str(item.get("purpose", "")).strip(), "index": index})
+    return _complete_plan(plan)
+
+
+def _complete_plan(plan: list[dict]) -> list[dict]:
+    """Make sure a Python project gets tests and every project gets a README."""
+    paths = {item["path"] for item in plan}
+    modules = [item["path"] for item in plan if item["path"].endswith(".py") and not _is_test(item["path"])]
+    if modules and not any(_is_test(p) and p.endswith(".py") for p in paths):
+        stem = PurePosixPath(modules[0]).stem
+        plan.append({"path": f"tests/test_{stem}.py", "purpose": f"Unit tests for {modules[0]}.", "index": 900})
+    if not any(PurePosixPath(p).name.lower() == "readme.md" for p in paths):
+        plan.append({"path": "README.md", "purpose": "What the project does, how to run it and how to run the tests.", "index": 901})
+    plan.sort(key=_order_key)
+    return [{"path": item["path"], "purpose": item["purpose"]} for item in plan[:MAX_FILES]]
+
+
+def plan_files(gateway: LLMGateway, instruction: str) -> list[dict]:
+    return gateway.complete_json(
+        FILE_PLAN_SYSTEM, f"PROJECT REQUEST:\n{instruction}", schema=FILE_PLAN_SCHEMA, validate=validate_file_plan
+    )
+
+
+def step_label(item: dict) -> str:
+    return f"Write {item['path']}: {item['purpose']}" if item["purpose"] else f"Write {item['path']}"
+
+
+def _file_rules(path: str, entry_points: list[str]) -> str:
+    if path.endswith(".py") and _is_test(path):
+        return (
+            "Write unittest tests (import unittest) for the code shown above. Import from the project's modules by "
+            "module name, for example `from todo_store import add_task`; the tests run from the project folder with "
+            "`python -m unittest discover -s tests -t .`. Only call functions and classes that exist in the code "
+            "above, with their exact names and arguments, and assert what that code really returns. Use tempfile for "
+            "any file paths. No network, no input(), no GUI windows. End with: if __name__ == '__main__': unittest.main()"
+        )
+    if path.endswith(".py"):
+        return (
+            "Use only the standard library unless requirements.txt lists a package. Put the logic in functions or "
+            "classes that tests can import and call. Do nothing at import time except definitions: guard the program's "
+            "entry point with `if __name__ == '__main__':`. Data file paths must be parameters or options with a "
+            "default, so tests can use a temporary file."
+        )
+    if PurePosixPath(path).name.lower() == "readme.md":
+        run = f"python {entry_points[0]}" if entry_points else "the main program"
+        return (
+            f"Explain what the project does, how to run it (for example `{run}` with its options, matching the code "
+            "above exactly) and how to run the tests (`python -m unittest discover -s tests -t .`). Keep it short."
+        )
+    return "Match the code shown above."
+
+
+def _context(workspace: Workspace, plan: list[dict], written: list[str]) -> str:
+    listing = "\n".join(f"- {item['path']}: {item['purpose']}" for item in plan)
+    blocks, budget = [], CONTEXT_BUDGET
+    for path in reversed(written):  # the most recent files matter most; show them in written order
+        text = workspace.read_text(path)
+        snippet = truncate(text, min(budget, 6000))
+        blocks.insert(0, f"--- {path} ---\n{snippet}")
+        budget -= len(snippet)
+        if budget <= 800:
+            break
+    context = f"ALL FILES OF THE PROJECT:\n{listing}"
+    if blocks:
+        context += "\n\nFILES ALREADY WRITTEN (use these exact names and signatures):\n" + "\n\n".join(blocks)
+    return context
+
+
+def build_project(
+    workspace: Workspace,
+    gateway: LLMGateway,
+    *,
+    instruction: str,
+    plan: list[dict],
+    emit: Callable[..., None],
+    is_cancelled: Callable[[], bool] = lambda: False,
+) -> list[dict]:
+    """Write every planned file once. Returns one result per file."""
+    writer = CodeWriter(gateway, workspace)
+    written: list[str] = []
+    results: list[dict] = []
+    entry_points = [
+        item["path"] for item in plan
+        if item["path"].endswith(".py") and not _is_test(item["path"]) and _order_key({**item, "index": 0})[0] == 2
+    ]
+    if any(item["path"].startswith("tests/") and item["path"].endswith(".py") for item in plan):
+        if not (workspace.root / "tests" / "__init__.py").exists():
+            workspace.write_file("tests/__init__.py", "")
+    for index, item in enumerate(plan, start=1):
+        if is_cancelled():
+            raise Cancelled()
+        path = item["path"]
+        emit("step_start", index=index, total=len(plan), task=step_label(item))
+        emit("action", step=1, tool="write_file", description=f"write_file(path={path!r})", thought=item["purpose"][:600])
+        brief = f"PROJECT REQUEST:\n{instruction}\n\nRULES FOR {path}:\n{_file_rules(path, entry_points)}"
+        try:
+            content, problem = writer.write_file(path, item["purpose"] or f"Write {path}.", brief, _context(workspace, plan, written))
+        except LLMGatewayError as error:
+            text = f"ERROR: {path} could not be generated: {error}"
+            emit("observation", step=1, tool="write_file", text=text)
+            results.append({"task": step_label(item), "finished": False, "summary": text, "changed": []})
+            emit("step_end", index=index, finished=False, summary=text, changed=[])
+            continue
+        if not content.strip():
+            text = f"The model returned an empty {path}; it was not written."
+            emit("observation", step=1, tool="write_file", text=text)
+            results.append({"task": step_label(item), "finished": False, "summary": text, "changed": []})
+            emit("step_end", index=index, finished=False, summary=text, changed=[])
+            continue
+        workspace.write_file(path, content if content.endswith("\n") else content + "\n")
+        written.append(path)
+        diff = "".join(difflib.unified_diff([], workspace.read_text(path).splitlines(keepends=True), fromfile="/dev/null", tofile=f"b/{path}"))
+        emit("file_changed", path=path, diff=diff)
+        note = f" It still has a syntax error ({problem}); the checks will catch it and the fix step will repair it." if problem else " Syntax check: OK."
+        emit("observation", step=1, tool="write_file", text=f"Created {path} ({len(content.splitlines())} lines).{note}")
+        summary = f"Wrote {path}" + (" (syntax error left for the fix step)" if problem else "")
+        results.append({"task": step_label(item), "finished": not problem, "summary": summary, "changed": [path]})
+        emit("step_end", index=index, finished=not problem, summary=summary, changed=[path])
+    return results

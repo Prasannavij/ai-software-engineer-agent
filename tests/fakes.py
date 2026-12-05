@@ -19,7 +19,7 @@ class FakeGateway:
 
     def complete_json(self, system: str, user: str, *, schema: Any = "json", validate=None, **_: Any) -> Any:
         self.json_calls.append({"system": system, "user": user})
-        is_plan = isinstance(schema, dict) and "steps" in schema.get("properties", {})
+        is_plan = isinstance(schema, dict) and bool({"steps", "files"} & set(schema.get("properties", {})))
         queue = self.plans if is_plan else self.actions
         if not queue:
             raise LLMGatewayError("script exhausted")
