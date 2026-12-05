@@ -186,7 +186,15 @@ def missing_packages(workspace: Workspace, output: str) -> list[str]:
 
 
 def failure_report(workspace: Workspace, verification: dict) -> str:
+    from agent.engine.imports import project_import_problems
+
     parts = []
+    import_issues = project_import_problems(workspace)
+    if import_issues:
+        parts.append(
+            "IMPORT PROBLEMS BETWEEN PROJECT FILES (fix these first; they break everything that imports them):\n"
+            + "\n".join(f"  - {issue}" for issue in import_issues[:8])
+        )
     missing = sorted({m for check in verification["checks"] if not check["ok"] for m in missing_packages(workspace, check["output"])})
     if missing:
         parts.append(

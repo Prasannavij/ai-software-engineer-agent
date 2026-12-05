@@ -13,12 +13,14 @@ already written. So for a new project the engine drives the work itself:
 
 from __future__ import annotations
 
+import ast
 import difflib
 import re
 from pathlib import PurePosixPath
 from typing import Any, Callable
 
 from agent.engine.agent_loop import Cancelled, CodeWriter
+from agent.engine.imports import defined_names, import_problems, module_name, project_modules
 from agent.engine.workspace import Workspace, truncate
 from agent.llm_gateway import LLMGateway, LLMGatewayError
 
@@ -205,6 +207,49 @@ def _context(workspace: Workspace, plan: list[dict], written: list[str]) -> str:
     return context
 
 
+_CODE_NAME = re.compile(r"`?\b([A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+|[A-Z][a-z0-9]{2,}|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b`?(?=\s*(?:\(|class|function|,|\.|$| and| to| that| with| which| for| method))")
+_PURPOSE_STOPWORDS = {"Contains", "Defines", "Provides", "Implements", "Stores", "Lists", "Unit", "Tests", "The", "This", "Python", "JSON", "README"}
+
+
+def purpose_names(purpose: str) -> set[str]:
+    """Identifiers a file's purpose promises, such as Task or save_tasks_to_json."""
+    names = {m for m in _CODE_NAME.findall(purpose) if m not in _PURPOSE_STOPWORDS}
+    return {n for n in names if "_" in n or n[0].isupper()}
+
+
+def file_problems(workspace: Workspace, path: str, content: str, purpose: str, written: list[str]) -> list[str]:
+    """Deterministic reasons a freshly generated file does not fit the files written before it."""
+    if not path.endswith(".py"):
+        return []
+    modules = project_modules(workspace, {path: content})
+    problems = import_problems(path, content, modules)
+    defined = defined_names(content) or set()
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return problems
+    imported_from_project: dict[str, str] = {}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module and node.module in modules and node.module != module_name(path):
+            for alias in node.names:
+                imported_from_project[alias.asname or alias.name] = node.module
+    redefined = sorted(
+        node.name for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in imported_from_project
+    )
+    if redefined:
+        problems.append(
+            f"It imports {', '.join(redefined)} from {imported_from_project[redefined[0]]} and also defines "
+            f"{'it' if len(redefined) == 1 else 'them'} again. Use the imported version; do not copy code from other files."
+        )
+    if not _is_test(path):
+        elsewhere = set().union(*[(defined_names(workspace.read_text(p)) or set()) for p in written if p.endswith(".py")])
+        missing = sorted(n for n in purpose_names(purpose) if n not in defined and n not in elsewhere)
+        if missing:
+            problems.append(f"Its purpose says it defines {', '.join(missing)}, but the file does not define them.")
+    return problems
+
+
 def build_project(
     workspace: Workspace,
     gateway: LLMGateway,
@@ -233,8 +278,22 @@ def build_project(
         emit("action", step=1, tool="write_file", description=f"write_file(path={path!r})", thought=item["purpose"][:600])
         rules = _file_rules(path, entry_points, stdlib_only=not allows_dependencies(instruction))
         brief = f"PROJECT REQUEST:\n{instruction}\n\nRULES FOR {path}:\n{rules}"
+        instruction_for_file = item["purpose"] or f"Write {path}."
+        if path.endswith(".py"):
+            brief += f"\nThis file is the module `{module_name(path)}`: never import from `{module_name(path)}` inside it."
         try:
-            content, problem = writer.write_file(path, item["purpose"] or f"Write {path}.", brief, _context(workspace, plan, written))
+            content, problem = writer.write_file(path, instruction_for_file, brief, _context(workspace, plan, written))
+            for _ in range(2):  # regenerate with feedback when the file does not fit the project
+                issues = [] if problem else file_problems(workspace, path, content, item["purpose"], written)
+                if not issues:
+                    break
+                emit("log", message=f"{path} does not fit the project yet, writing it again: " + " ".join(issues))
+                retry = (
+                    f"{instruction_for_file}\n\nA PREVIOUS VERSION OF THIS FILE HAD THESE PROBLEMS:\n"
+                    + "\n".join(f"- {issue}" for issue in issues)
+                    + "\nWrite the whole file again without them."
+                )
+                content, problem = writer.write_file(path, retry, brief, _context(workspace, plan, written))
         except LLMGatewayError as error:
             text = f"ERROR: {path} could not be generated: {error}"
             emit("observation", step=1, tool="write_file", text=text)
