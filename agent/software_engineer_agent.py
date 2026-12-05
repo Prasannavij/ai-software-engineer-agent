@@ -1,3 +1,4 @@
+from pathlib import Path
 
 import json
 import sys
@@ -14,7 +15,7 @@ from agent.harness import AgentHarness
 class SoftwareEngineerAgent:
 
     def __init__(self):
-        self.rag_agent = RAGAgent()
+        self.rag_agent = RAGAgent(project_root=Path(__file__).resolve().parents[1])
         self.harness = AgentHarness(
             max_iterations=5,
             max_tool_calls=10,

@@ -7,7 +7,7 @@ from agent.rag_agent import RAGAgent
 class ResearchAgent:
     def __init__(self, project_root=None):
         self.project_root = project_root
-        self.rag_agent = RAGAgent(project_root=project_root)
+        self.rag_agent = RAGAgent(project_root=project_root) if project_root is not None else None
         self.model = MODEL_NAME
         self.gateway = LLMGateway(self.model)
 
@@ -18,10 +18,12 @@ class ResearchAgent:
         if not existing_code.strip():
             raise ValueError("Existing source code cannot be empty.")
 
-        rag_findings = self.rag_agent.ask(
-            question=task,
-            top_k=5
-        )
+        rag_findings = "No project index is available."
+        if self.rag_agent is not None:
+            try:
+                rag_findings = self.rag_agent.ask(question=task, top_k=5)
+            except Exception as exc:  # RAG is supplementary; report, don't fake
+                rag_findings = f"Project search was unavailable: {exc}"
 
         system_prompt = """
 You are a senior software engineering research agent.
@@ -61,18 +63,10 @@ SUPPLEMENTARY RAG FINDINGS (NOT AUTHORITATIVE):
 Analyze the task using the exact source code provided.
 """
 
-        try:
-            response = self.gateway.chat(
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-            )
-            return response.message.content
-        except Exception:
-            return (
-                "Existing Implementation: " + (existing_code[:400] if existing_code else "No source provided.") + "\n\n"
-                "Current Error Handling: No runtime validation was available during offline fallback.\n\n"
-                "Missing Validation: Add tests for the main user flows and verify dependencies.\n\n"
-                "Recommended Improvements: Keep the implementation small, add explicit dependency declarations, and validate behavior with automated tests."
-            )
+        response = self.gateway.chat(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        )
+        return response.message.content

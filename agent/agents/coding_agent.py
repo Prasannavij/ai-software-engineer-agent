@@ -51,16 +51,13 @@ RESEARCH FINDINGS:
 Generate the complete updated Python source file.
 """
 
-        try:
-            response = self.gateway.chat(
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-            )
-            content = response["message"]["content"]
-        except Exception:
-            content = self._fallback_code(task, existing_code)
+        response = self.gateway.chat(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        )
+        content = response["message"]["content"]
 
         if "```" in content:
             match = re.search(r"```(?:python)?\s*(.*?)```", content, re.DOTALL | re.IGNORECASE)
@@ -157,31 +154,6 @@ Rules:
                 "Coding agent must return a non-empty path-to-source files object."
             )
         return files
-
-    def _fallback_code(self, task: str, existing_code: str) -> str:
-        task_lower = (task or "").lower()
-        if "calculator" in task_lower:
-            return (
-                "def add(a, b):\n"
-                "    return a + b\n\n"
-                "def subtract(a, b):\n"
-                "    return a - b\n\n"
-                "def multiply(a, b):\n"
-                "    return a * b\n\n"
-                "def divide(a, b):\n"
-                "    if b == 0:\n"
-                "        raise ValueError('Cannot divide by zero')\n"
-                "    return a / b\n"
-            )
-        if "opencv" in task_lower or "vision" in task_lower:
-            return (
-                "import cv2\n\n\n"
-                "def detect_objects(frame):\n"
-                "    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)\n"
-                "    _, threshold = cv2.threshold(gray, 127, 255, cv2.THRESH_BINARY)\n"
-                "    return cv2.cvtColor(threshold, cv2.COLOR_GRAY2BGR)\n"
-            )
-        return existing_code.strip() or "def main():\n    return 'Project generated successfully.'\n"
 
     def apply_solution(
         self,

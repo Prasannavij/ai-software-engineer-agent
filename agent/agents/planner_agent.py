@@ -30,20 +30,17 @@ Required JSON structure:
         "Step 3"
     ]
 }"""
-        try:
-            response = self.gateway.chat(
-                format="json",
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {
-                        "role": "user",
-                        "content": f"Create an implementation plan for: {task}",
-                    },
-                ],
-            )
-            content = response.message.content
-        except Exception:
-            return self._fallback_plan(task)
+        response = self.gateway.chat(
+            format="json",
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": f"Create an implementation plan for: {task}",
+                },
+            ],
+        )
+        content = response.message.content
 
         try:
             result = json.loads(content)
@@ -84,29 +81,6 @@ Required JSON structure:
                     f"Implement the required file {path} and verify it against the acceptance criteria."
                 )
         return plan
-
-    def _fallback_plan(self, task: str) -> list[str]:
-        task_lower = (task or "").lower()
-        if "calculator" in task_lower:
-            return [
-                "Analyze the calculator requirements and API surface.",
-                "Create arithmetic modules and a CLI entry point.",
-                "Add unit tests covering arithmetic operations and error handling.",
-                "Run the test suite and confirm the project passes.",
-            ]
-        if "opencv" in task_lower or "vision" in task_lower:
-            return [
-                "Define the webcam-based computer vision workflow.",
-                "Create image processing and detection modules.",
-                "Add documentation, dependencies, and a test harness.",
-                "Run validation and summarize setup instructions.",
-            ]
-        return [
-            "Inspect the project goal and required files.",
-            "Generate the project scaffold and implementation files.",
-            "Add tests and documentation for the new project.",
-            "Validate the generated project and report the results.",
-        ]
 
 
 if __name__ == "__main__":

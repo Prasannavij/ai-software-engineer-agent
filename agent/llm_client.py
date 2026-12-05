@@ -6,7 +6,9 @@ from agent.llm_gateway import LLMGateway
 from agent.tools import list_files, read_file
 
 
-MODEL_NAME = "qwen2.5:3b"
+from agent.config import get_settings
+
+MODEL_NAME = get_settings().model
 DEFAULT_GATEWAY = LLMGateway(MODEL_NAME)
 
 TOOLS = [

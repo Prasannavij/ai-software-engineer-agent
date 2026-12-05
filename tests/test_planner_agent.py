@@ -13,7 +13,7 @@ class PlannerAgentTests(unittest.TestCase):
             )
         )
 
-        with patch("agent.agents.planner_agent.ollama.chat", return_value=response):
+        with patch("agent.llm_gateway.LLMGateway.chat", return_value=response):
             plan = PlannerAgent().create_plan("Improve RAG error handling.")
 
         self.assertEqual(
@@ -22,7 +22,7 @@ class PlannerAgentTests(unittest.TestCase):
         )
 
     def test_create_plan_rejects_empty_task_without_calling_model(self) -> None:
-        with patch("agent.agents.planner_agent.ollama.chat") as chat:
+        with patch("agent.llm_gateway.LLMGateway.chat") as chat:
             with self.assertRaisesRegex(ValueError, "Task cannot be empty"):
                 PlannerAgent().create_plan("  ")
 
@@ -33,7 +33,7 @@ class PlannerAgentTests(unittest.TestCase):
             message=SimpleNamespace(content="not JSON")
         )
 
-        with patch("agent.agents.planner_agent.ollama.chat", return_value=response):
+        with patch("agent.llm_gateway.LLMGateway.chat", return_value=response):
             with self.assertRaisesRegex(ValueError, "invalid JSON"):
                 PlannerAgent().create_plan("Improve RAG error handling.")
 
@@ -42,7 +42,7 @@ class PlannerAgentTests(unittest.TestCase):
             message=SimpleNamespace(content='{"plan":["Inspect the code.", 2]}')
         )
 
-        with patch("agent.agents.planner_agent.ollama.chat", return_value=response):
+        with patch("agent.llm_gateway.LLMGateway.chat", return_value=response):
             with self.assertRaisesRegex(ValueError, "non-empty list of steps"):
                 PlannerAgent().create_plan("Improve RAG error handling.")
 

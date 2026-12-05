@@ -6,7 +6,7 @@ import chromadb
 from rag.document_loader import Document
 
 
-DB_PATH = Path(__file__).resolve().parent.parent / "chroma_db"
+DB_PATH = Path(__file__).resolve().parent.parent / "chroma_db"  # legacy default; RAGAgent uses a per-project store
 COLLECTION_NAME = "software_project_code"
 
 
@@ -73,49 +73,19 @@ class ChromaVectorStore:
                 )
         return results
 
+    def delete_where_source(self, source: str) -> None:
+        self.collection.delete(where={"source": source})
+
+    def sources(self) -> dict[str, str]:
+        """Map each indexed source path to the content hash it was indexed with."""
+        result: dict[str, str] = {}
+        if self.collection.count() == 0:
+            return result
+        data = self.collection.get(include=["metadatas"])
+        for metadata in data.get("metadatas") or []:
+            if metadata and "source" in metadata:
+                result[str(metadata["source"])] = str(metadata.get("sha", ""))
+        return result
+
     def count(self) -> int:
         return self.collection.count()
-
-
-_default_store = ChromaVectorStore()
-client = _default_store.client
-collection = _default_store.collection
-
-
-def store_chunks(chunks: list[dict], embeddings: list[list[float]]) -> int:
-    """Store legacy chunk dictionaries in the default collection."""
-    if len(chunks) != len(embeddings):
-        raise ValueError("Chunks and embeddings count must match.")
-    if not chunks:
-        return 0
-
-    collection.upsert(
-        ids=[f"{chunk['source']}:{chunk['start']}:{chunk['end']}" for chunk in chunks],
-        documents=[chunk["content"] for chunk in chunks],
-        embeddings=embeddings,
-        metadatas=[
-            {
-                "source": chunk["source"],
-                "start": chunk["start"],
-                "end": chunk["end"],
-            }
-            for chunk in chunks
-        ],
-    )
-    return len(chunks)
-
-
-def search_chunks(query_embedding: list[float], top_k: int = 5) -> list[dict]:
-    """Search the default collection using the legacy result shape."""
-    return [
-        {
-            "content": result["text"],
-            "source": result["metadata"].get("source", ""),
-            "distance": result["distance"],
-        }
-        for result in _default_store.search(query_embedding, n_results=top_k)
-    ]
-
-
-def get_collection_count() -> int:
-    return _default_store.count()

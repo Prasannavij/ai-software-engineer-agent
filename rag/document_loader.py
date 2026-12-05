@@ -3,8 +3,15 @@ from pathlib import Path
 from typing import Iterable
 
 
-SUPPORTED_EXTENSIONS = {".md", ".py", ".txt"}
-IGNORED_DIRECTORIES = {".git", "__pycache__", "chroma_db", "venv"}
+SUPPORTED_EXTENSIONS = {
+    ".md", ".py", ".txt", ".rst", ".toml", ".cfg", ".ini", ".yaml", ".yml", ".json",
+    ".js", ".jsx", ".ts", ".tsx", ".css", ".html", ".java", ".go", ".rs", ".c", ".h", ".cpp", ".cs", ".sh",
+}
+IGNORED_DIRECTORIES = {
+    ".git", "__pycache__", "chroma_db", "venv", ".venv", "env", "node_modules", "dist", "build",
+    ".agent_store", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".idea", ".vscode",
+}
+MAX_FILE_BYTES = 300_000
 
 
 @dataclass(frozen=True)
@@ -49,14 +56,20 @@ def load_documents(
                 continue
 
             resolved_path = candidate.resolve()
+            if path.is_dir() and resolved_path.stat().st_size > MAX_FILE_BYTES:
+                continue
             content = resolved_path.read_bytes()
             encoding = (
                 "utf-16"
                 if content.startswith((b"\xff\xfe", b"\xfe\xff"))
                 else "utf-8-sig"
             )
-            with resolved_path.open("r", encoding=encoding) as source_file:
-                text = source_file.read()
+            try:
+                text = content.decode(encoding).replace("\r\n", "\n")
+            except UnicodeDecodeError:
+                if path.is_file():
+                    raise
+                continue
             documents.append(
                 Document(
                     id=str(resolved_path),

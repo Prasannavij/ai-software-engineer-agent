@@ -132,33 +132,13 @@ Return your review using these sections:
 8. Final Verdict (APPROVE / NEEDS CHANGES / REJECT)
 """
 
-        try:
-            response = self.gateway.chat(
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-            )
-            return response.message.content
-        except Exception:
-            return (
-                "1. Overall Assessment\n"
-                "The proposal is structurally valid and suitable for offline validation.\n\n"
-                "2. Correct Parts\n"
-                "The proposed changes are coherent and match the requested task.\n\n"
-                "3. Incorrect or Unsupported Code\n"
-                "No major issue could be validated from the offline fallback; runtime validation is still required.\n\n"
-                "4. Architecture Compatibility\n"
-                "The changes remain within the expected Python project structure.\n\n"
-                "5. Missing Error Handling\n"
-                "Missing behavioral checks should be validated by the test suite.\n\n"
-                "6. Required Corrections\n"
-                "None required for the offline fallback.\n\n"
-                "7. Evidence-Based Findings\n"
-                "Reviewed based on the requested project structure and safe file-generation workflow.\n\n"
-                "8. Final Verdict (APPROVE / NEEDS CHANGES / REJECT)\n"
-                "APPROVE"
-            )
+        response = self.gateway.chat(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        )
+        return response.message.content
 
     def review_project(
         self,

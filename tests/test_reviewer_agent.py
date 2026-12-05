@@ -1,11 +1,11 @@
+"""Live-model evaluation of the reviewer. Skipped unless SAE_LIVE_LLM=1."""
+
+import os
+import unittest
 
 from agent.agents.reviewer_agent import ReviewerAgent
 
-
-def test_reviewer_detects_incorrect_path_handling():
-    reviewer = ReviewerAgent()
-
-    existing_code = """
+EXISTING = """
 from pathlib import Path
 
 def load_documents(sources):
@@ -13,11 +13,10 @@ def load_documents(sources):
         paths = [Path(sources)]
     else:
         paths = [Path(source) for source in sources]
-
     return paths
 """
 
-    proposal = """
+PROPOSAL = """
 from pathlib import Path
 
 def load_documents(sources):
@@ -25,22 +24,18 @@ def load_documents(sources):
     return paths
 """
 
-    review = reviewer.review_solution(
-        task="Preserve support for single string and Path inputs.",
-        existing_code=existing_code,
-        research_findings="The function accepts a single string or Path.",
-        proposed_solution=proposal,
-    )
 
-    review_text = review.lower()
-
-    assert any(
-        keyword in review_text
-        for keyword in ["string", "path", "single", "iterable"]
-    ), "Reviewer failed to identify the input-handling issue."
-
-    print("\nReviewer evaluation passed.")
+@unittest.skipUnless(os.environ.get("SAE_LIVE_LLM") == "1", "set SAE_LIVE_LLM=1 to run live-model evals")
+class ReviewerLiveEval(unittest.TestCase):
+    def test_reviewer_detects_incorrect_path_handling(self) -> None:
+        review = ReviewerAgent().review_solution(
+            task="Preserve support for single string and Path inputs.",
+            existing_code=EXISTING,
+            research_findings="The function accepts a single string or Path.",
+            proposed_solution=PROPOSAL,
+        ).lower()
+        self.assertTrue(any(word in review for word in ["string", "path", "single", "iterable"]))
 
 
 if __name__ == "__main__":
-    test_reviewer_detects_incorrect_path_handling()
+    unittest.main()

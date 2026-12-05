@@ -7,7 +7,9 @@ from mcp import Client, StdioServerParameters
 from agent.harness import AgentHarness
 
 
-MODEL_NAME = "qwen2.5:3b"
+from agent.config import get_settings
+
+MODEL_NAME = get_settings().model
 
 
 def convert_mcp_tools(mcp_tools):

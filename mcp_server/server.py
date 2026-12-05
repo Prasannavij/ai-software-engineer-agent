@@ -1,4 +1,5 @@
 
+import os
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
@@ -9,7 +10,9 @@ from agent.rag_agent import RAGAgent
 mcp = MCPServer("AI Software Engineer Tools")
 server = mcp
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# The project these tools operate on. Set SAE_PROJECT_ROOT to point the server at
+# the project you are working on; it defaults to the current working directory.
+PROJECT_ROOT = Path(os.environ.get("SAE_PROJECT_ROOT") or os.getcwd()).resolve()
 
 IGNORED_DIRS = {
     ".git",
@@ -26,7 +29,7 @@ def ask_project_question(question: str) -> str:
     """Answer a project question using the project knowledge index."""
     if not question or not question.strip():
         raise ValueError("question must not be empty")
-    return RAGAgent().ask(question)
+    return RAGAgent(project_root=PROJECT_ROOT).ask(question)
 
 
 @mcp.tool()
