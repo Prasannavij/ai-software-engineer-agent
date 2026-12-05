@@ -46,7 +46,7 @@ async def main():
 
         result = await client.call_tool(
             "read_project_file",
-            {"filename": "agent/harness.py"},
+            {"filename": "main.py"},
         )
 
         for item in result.content:

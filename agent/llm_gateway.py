@@ -35,13 +35,14 @@ def strip_code_fences(text: str) -> str:
     text = text or ""
     blocks = _FENCE.findall(text)
     if blocks:
-        return max(blocks, key=len).strip("\r\n") + "\n"
-    stripped = text.strip()
+        return max(blocks, key=len).strip("\r\n").rstrip() + "\n"
+    # Keep leading indentation: it matters when the text replaces lines inside a block.
+    stripped = text.strip("\r\n").rstrip()
     # An unterminated opening fence: drop the fence line.
-    if stripped.startswith("```"):
-        stripped = stripped.split("\n", 1)[1] if "\n" in stripped else ""
+    if stripped.lstrip().startswith("```"):
+        stripped = stripped.lstrip().split("\n", 1)[1] if "\n" in stripped else ""
         stripped = stripped.rstrip("`").rstrip()
-    return stripped + "\n" if stripped else ""
+    return stripped + "\n" if stripped.strip() else ""
 
 
 def _message_content(response: Any) -> str:
