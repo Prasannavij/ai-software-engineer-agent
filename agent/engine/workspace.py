@@ -321,6 +321,8 @@ class Workspace:
         if any(token in {"&&", "||", "|", ";", ">", ">>", "<"} for token in argv):
             raise WorkspaceError("Shell operators are not supported; run one command at a time.")
         executable = Path(argv[0]).name.lower().removesuffix(".exe")
+        if executable in {"pip", "pip3", "uv", "conda", "poetry"}:
+            raise WorkspaceError("Installing packages is not allowed here and never will be. If code needs a package that is not installed, rewrite that code to use only the Python standard library.")
         if executable not in ALLOWED_COMMANDS:
             raise WorkspaceError(
                 f"Command '{argv[0]}' is not allowed. Allowed: {', '.join(sorted(ALLOWED_COMMANDS))}."
@@ -329,7 +331,7 @@ class Workspace:
             if any(arg in BLOCKED_ARGS for arg in argv[1:2]):
                 raise WorkspaceError("python -c is not allowed; write a script file and run it instead.")
             if len(argv) > 2 and argv[1] == "-m" and argv[2] in {"pip", "ensurepip", "venv", "uv"}:
-                raise WorkspaceError("Installing packages is not allowed; list them in requirements.txt instead.")
+                raise WorkspaceError("Installing packages is not allowed here and never will be. If code needs a package that is not installed, rewrite that code to use only the Python standard library.")
             argv[0] = self.python
         elif executable == "pytest":
             argv = [self.python, "-m", "pytest", *argv[1:]]

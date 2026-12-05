@@ -171,8 +171,30 @@ def failing_tests(output: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+_MISSING_MODULE = re.compile(r"ModuleNotFoundError: No module named '([\w.]+)'")
+
+
+def missing_packages(workspace: Workspace, output: str) -> list[str]:
+    """Imported modules that are neither installed nor part of the project."""
+    found = []
+    for name in _MISSING_MODULE.findall(output):
+        top = name.split(".")[0]
+        local = (workspace.root / f"{top}.py").is_file() or (workspace.root / top).is_dir()
+        if not local and top not in found:
+            found.append(top)
+    return found
+
+
 def failure_report(workspace: Workspace, verification: dict) -> str:
     parts = []
+    missing = sorted({m for check in verification["checks"] if not check["ok"] for m in missing_packages(workspace, check["output"])})
+    if missing:
+        parts.append(
+            f"MISSING PACKAGE(S): {', '.join(missing)} are not installed, and packages cannot be installed. "
+            "Do not try pip. Rewrite the code that imports them to use only the Python standard library "
+            "(for example json instead of jsonpickle or simplejson, argparse instead of click), and remove them "
+            "from requirements.txt."
+        )
     for check in verification["checks"]:
         if check["ok"]:
             continue

@@ -32,6 +32,18 @@ class FilePlanTests(unittest.TestCase):
         plan = validate_file_plan({"files": [{"path": "app.py", "purpose": "the app"}]})
         self.assertIn("tests/test_app.py", [item["path"] for item in plan])
 
+    def test_drops_invented_dependencies_and_data_files(self) -> None:
+        files = {"files": [
+            {"path": "requirements.txt", "purpose": "deps"},
+            {"path": "tasks.json", "purpose": "data"},
+            {"path": "app.py", "purpose": "the app"},
+        ]}
+        plain = [i["path"] for i in validate_file_plan(files, "A to-do app that saves tasks to a JSON file")]
+        self.assertNotIn("requirements.txt", plain)
+        self.assertNotIn("tasks.json", plain)
+        asked = [i["path"] for i in validate_file_plan(files, "A to-do app using the rich library")]
+        self.assertIn("requirements.txt", asked)
+
     def test_rejects_paths_outside_the_project(self) -> None:
         for bad in ("../evil.py", "C:/x.py", "/etc/passwd"):
             with self.assertRaises(ValueError):

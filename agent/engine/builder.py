@@ -80,7 +80,34 @@ def _order_key(item: dict) -> tuple[int, int]:
     return rank, item["index"]
 
 
-def validate_file_plan(value: Any) -> list[dict]:
+_DEPENDENCY_WORDS = re.compile(
+    r"\b(requirements?|packages?|librar(y|ies)|dependenc(y|ies)|pip|install|framework|flask|django|fastapi|"
+    r"requests|pandas|numpy|click|typer|rich|sqlalchemy|pygame)\b",
+    re.I,
+)
+_DATA_EXTENSIONS = (".json", ".csv", ".db", ".sqlite", ".txt", ".dat", ".yaml", ".yml")
+
+
+def allows_dependencies(instruction: str) -> bool:
+    return bool(_DEPENDENCY_WORDS.search(instruction))
+
+
+def _drop_unrequested(plan: list[dict], instruction: str) -> list[dict]:
+    """Small models invent dependencies and data files; keep them only when the request asks for them."""
+    kept = []
+    for item in plan:
+        name = PurePosixPath(item["path"]).name.lower()
+        if name == "requirements.txt":
+            if allows_dependencies(instruction):
+                kept.append(item)
+            continue
+        if name.endswith(_DATA_EXTENSIONS) and name not in instruction.lower():
+            continue
+        kept.append(item)
+    return kept
+
+
+def validate_file_plan(value: Any, instruction: str = "") -> list[dict]:
     files = value.get("files") if isinstance(value, dict) else None
     if not isinstance(files, list) or not files:
         raise ValueError('expected {"files": [{"path": "...", "purpose": "..."}]} with at least one file')
@@ -96,6 +123,9 @@ def validate_file_plan(value: Any) -> list[dict]:
             continue
         seen.add(path)
         plan.append({"path": path, "purpose": str(item.get("purpose", "")).strip(), "index": index})
+    plan = _drop_unrequested(plan, instruction)
+    if not plan:
+        raise ValueError("the plan has no source files; list the code files to create")
     return _complete_plan(plan)
 
 
@@ -113,8 +143,15 @@ def _complete_plan(plan: list[dict]) -> list[dict]:
 
 
 def plan_files(gateway: LLMGateway, instruction: str) -> list[dict]:
+    note = "" if allows_dependencies(instruction) else (
+        "\n\nUse only the Python standard library (no requirements.txt). Do not list data files such as "
+        "tasks.json: the program creates them when it runs."
+    )
     return gateway.complete_json(
-        FILE_PLAN_SYSTEM, f"PROJECT REQUEST:\n{instruction}", schema=FILE_PLAN_SCHEMA, validate=validate_file_plan
+        FILE_PLAN_SYSTEM,
+        f"PROJECT REQUEST:\n{instruction}{note}",
+        schema=FILE_PLAN_SCHEMA,
+        validate=lambda value: validate_file_plan(value, instruction),
     )
 
 
@@ -122,7 +159,7 @@ def step_label(item: dict) -> str:
     return f"Write {item['path']}: {item['purpose']}" if item["purpose"] else f"Write {item['path']}"
 
 
-def _file_rules(path: str, entry_points: list[str]) -> str:
+def _file_rules(path: str, entry_points: list[str], stdlib_only: bool = True) -> str:
     if path.endswith(".py") and _is_test(path):
         return (
             "Write unittest tests (import unittest) for the code shown above. Import from the project's modules by "
@@ -133,7 +170,12 @@ def _file_rules(path: str, entry_points: list[str]) -> str:
         )
     if path.endswith(".py"):
         return (
-            "Use only the standard library unless requirements.txt lists a package. Put the logic in functions or "
+            (
+                "Use ONLY the Python standard library (json, argparse, pathlib, ...); do not import any other package. "
+                if stdlib_only
+                else "Use the standard library plus only the packages listed in requirements.txt. "
+            )
+            + "Put the logic in functions or "
             "classes that tests can import and call. Do nothing at import time except definitions: guard the program's "
             "entry point with `if __name__ == '__main__':`. Data file paths must be parameters or options with a "
             "default, so tests can use a temporary file."
@@ -189,7 +231,8 @@ def build_project(
         path = item["path"]
         emit("step_start", index=index, total=len(plan), task=step_label(item))
         emit("action", step=1, tool="write_file", description=f"write_file(path={path!r})", thought=item["purpose"][:600])
-        brief = f"PROJECT REQUEST:\n{instruction}\n\nRULES FOR {path}:\n{_file_rules(path, entry_points)}"
+        rules = _file_rules(path, entry_points, stdlib_only=not allows_dependencies(instruction))
+        brief = f"PROJECT REQUEST:\n{instruction}\n\nRULES FOR {path}:\n{rules}"
         try:
             content, problem = writer.write_file(path, item["purpose"] or f"Write {path}.", brief, _context(workspace, plan, written))
         except LLMGatewayError as error:
