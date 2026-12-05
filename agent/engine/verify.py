@@ -39,6 +39,14 @@ def _waiting_for_input(output: str) -> bool:
     return "EOFError" in output and ("input(" in output or "EOF when reading a line" in output)
 
 
+def _needs_arguments(exit_code: int | None, output: str) -> bool:
+    """argparse/click printed its usage because no arguments were given: the program itself started fine."""
+    lowered = output.lower()
+    return exit_code == 2 and "usage:" in lowered and (
+        "arguments are required" in lowered or "missing argument" in lowered or "missing command" in lowered
+    )
+
+
 def verify(workspace: Workspace, info: ProjectInfo, *, run_program: bool = True) -> dict:
     checks = [_syntax_check(workspace)]
 
@@ -63,6 +71,9 @@ def verify(workspace: Workspace, info: ProjectInfo, *, run_program: bool = True)
         elif not ok and _waiting_for_input(result.output):
             ok = True
             note = "\n(the program waits for keyboard input, so it could only be checked up to its first prompt)"
+        elif not ok and _needs_arguments(result.exit_code, result.output):
+            ok = True
+            note = "\n(the program needs command-line arguments; it started and printed its usage, which counts as a pass)"
         checks.append(
             {
                 "name": "run",

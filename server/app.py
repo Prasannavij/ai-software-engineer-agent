@@ -41,7 +41,7 @@ logger = logging.getLogger("server")
 
 DEV_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
-WEB_DIST = REPO_ROOT / "web" / "dist"
+FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
 
 
 @asynccontextmanager
@@ -78,29 +78,29 @@ def create_app() -> FastAPI:
 
 
 def _mount_frontend(app: FastAPI) -> None:
-    """Serve the built React app (web/dist) at /, with client-side routing."""
-    if not (WEB_DIST / "index.html").is_file():
+    """Serve the built React app (frontend/dist) at /, with client-side routing."""
+    if not (FRONTEND_DIST / "index.html").is_file():
 
         @app.get("/", include_in_schema=False)
         def no_frontend() -> JSONResponse:
             return JSONResponse(
-                {"detail": "The web UI is not built. Run: cd web && npm install && npm run build. API docs: /docs"},
+                {"detail": "The web UI is not built. Run: cd frontend && npm install && npm run build. API docs: /docs"},
                 status_code=503,
             )
 
         return
 
-    if (WEB_DIST / "assets").is_dir():
-        app.mount("/assets", StaticFiles(directory=WEB_DIST / "assets"), name="assets")
+    if (FRONTEND_DIST / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str) -> FileResponse:
         if full_path.startswith("api/"):
             return JSONResponse({"detail": "Not Found"}, status_code=404)
-        candidate = (WEB_DIST / full_path).resolve()
-        if full_path and candidate.is_file() and candidate.is_relative_to(WEB_DIST):
+        candidate = (FRONTEND_DIST / full_path).resolve()
+        if full_path and candidate.is_file() and candidate.is_relative_to(FRONTEND_DIST):
             return FileResponse(candidate)
-        return FileResponse(WEB_DIST / "index.html")
+        return FileResponse(FRONTEND_DIST / "index.html")
 
 
 app = create_app()

@@ -8,6 +8,17 @@ anything touches your files.
 It is designed for **small local models** (default `qwen2.5:3b`): many small,
 verified steps instead of one big answer. Speed is traded for reliability.
 
+![Reviewing a change before it is applied](docs/screenshots/review-light.png)
+
+<details>
+<summary>More screenshots (dark theme, new task, activity)</summary>
+
+![Review in the dark theme](docs/screenshots/review-dark.png)
+![New task](docs/screenshots/new-task-light.png)
+![Activity of a run with failing checks](docs/screenshots/activity-dark.png)
+
+</details>
+
 ## Quick start
 
 ```powershell
@@ -19,7 +30,7 @@ venv\Scripts\python -m pip install -r requirements.txt
 ollama pull qwen2.5:3b
 
 # 3. Build the web UI once (Node 20+)
-cd web; npm install; npm run build; cd ..
+cd frontend; npm install; npm run build; cd ..
 
 # 4. Start the FastAPI server and open http://127.0.0.1:8765
 venv\Scripts\uvicorn server.app:app --host 127.0.0.1 --port 8765
@@ -35,7 +46,7 @@ docs at http://127.0.0.1:8765/docs.
 venv\Scripts\uvicorn server.app:app --port 8765 --reload --reload-dir agent --reload-dir server
 
 # Frontend with hot reload on http://localhost:5173 (forwards /api to :8765)
-cd web; npm run dev
+cd frontend; npm run dev
 ```
 
 Keep the `--reload-dir` options: without them uvicorn also watches `.agent_store`,
@@ -138,11 +149,11 @@ agent/
     pipeline.py        LangGraph graph: intake -> plan -> execute -> verify/fix -> review -> approve
     runs.py            background runs, event log, approval, cancel
 server/
-  app.py               FastAPI app factory, lifespan, localhost-only guard, serves web/dist
+  app.py               FastAPI app factory, lifespan, localhost-only guard, serves frontend/dist
   routers/             health, runs (incl. Server-Sent Events), fs (folder picker)
   schemas.py           request/response models
   deps.py              shared RunManager dependency
-web/                   React + Vite UI
+frontend/              React + Vite + TypeScript UI
 mcp_server/server.py   MCP tools over the project in SAE_PROJECT_ROOT
 rag/                   loader, chunker, embeddings, Chroma store, retriever
 tests/                 offline tests (a scripted fake model; no Ollama needed)
