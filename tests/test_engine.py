@@ -47,7 +47,7 @@ class AgentLoopTests(unittest.TestCase):
                      "instruction": "return the sum"},
                     {"thought": "done", "tool": "finish", "summary": "fixed add"},
                 ],
-                code=["```python\n    return a + b\n```"],
+                code=["```python\ndef add(a, b):\n    return a + b\n```"],
             )
             loop = AgentLoop(ws, gateway, emit=lambda t, **d: events.append((t, d)), goal="fix add", context="")
             result = loop.run("fix the add function")
@@ -66,6 +66,74 @@ class AgentLoopTests(unittest.TestCase):
                 loop._validate({"thought": "x", "tool": "read_file"})
             with self.assertRaises(ValueError):
                 loop._validate({"thought": "x", "tool": "rm_rf"})
+
+
+class GuardrailTests(unittest.TestCase):
+    def run_loop(self, actions, code, **kwargs):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        project = make_project(Path(tmp.name))
+        ws = Workspace.create(project, Path(tmp.name) / "stage")
+        observations = []
+        loop = AgentLoop(
+            ws,
+            FakeGateway(actions=actions, code=code),
+            emit=lambda t, **d: observations.append(d.get("text")) if t == "observation" else None,
+            goal="g",
+            context="",
+            **kwargs,
+        )
+        loop.run("task")
+        return ws, observations
+
+    def test_edit_without_reading_is_refused(self) -> None:
+        ws, obs = self.run_loop(
+            [{"thought": "x", "tool": "edit_file", "path": "calc.py", "instruction": "sum"},
+             {"thought": "d", "tool": "finish", "summary": "s"}],
+            ["def add(a, b):\n    return a + b\n"],
+        )
+        self.assertIn("Read calc.py first", obs[0])
+        self.assertEqual(ws.read_text("calc.py"), BUGGY)
+
+    def test_syntax_error_is_not_written(self) -> None:
+        bad = "def add(a, b): if a: return a + b\n"
+        ws, obs = self.run_loop(
+            [{"thought": "r", "tool": "read_file", "path": "calc.py"},
+             {"thought": "x", "tool": "edit_file", "path": "calc.py", "instruction": "sum"},
+             {"thought": "d", "tool": "finish", "summary": "s"}],
+            [bad, bad, bad],
+        )
+        self.assertIn("NOT applied", obs[1])
+        self.assertEqual(ws.read_text("calc.py"), BUGGY)
+
+    def test_dropping_functions_is_refused(self) -> None:
+        ws, obs = self.run_loop(
+            [{"thought": "r", "tool": "read_file", "path": "calc.py"},
+             {"thought": "x", "tool": "write_file", "path": "calc.py", "instruction": "add a mul function"},
+             {"thought": "d", "tool": "finish", "summary": "s"}],
+            ["def mul(a, b):\n    return a * b\n"],
+        )
+        self.assertIn("would remove add", obs[1])
+
+    def test_protected_tests_cannot_be_edited(self) -> None:
+        ws, obs = self.run_loop(
+            [{"thought": "r", "tool": "read_file", "path": "tests/test_calc.py"},
+             {"thought": "x", "tool": "edit_file", "path": "tests/test_calc.py", "instruction": "expect -1"},
+             {"thought": "d", "tool": "finish", "summary": "s"}],
+            ["whatever\n"],
+            protected_paths={"tests/test_calc.py"},
+        )
+        self.assertIn("protected test file", obs[1])
+
+    def test_stops_when_tests_pass(self) -> None:
+        ws, obs = self.run_loop(
+            [{"thought": "r", "tool": "read_file", "path": "calc.py"},
+             {"thought": "x", "tool": "edit_file", "path": "calc.py", "instruction": "sum"}],
+            ["def add(a, b):\n    return a + b\n"],
+            test_command=["python", "-m", "unittest", "discover", "-s", "tests", "-t", "."],
+            check_after_edit=True,
+        )
+        self.assertIn("ALL TESTS PASS", obs[1])
 
 
 class PipelineTests(unittest.TestCase):
@@ -100,11 +168,11 @@ class PipelineTests(unittest.TestCase):
             project = make_project(Path(tmp))
             gateway = FakeGateway(
                 actions=[
+                    {"thought": "look", "tool": "read_file", "path": "calc.py"},
                     {"thought": "fix", "tool": "edit_file", "path": "calc.py", "start_line": 2, "end_line": 2,
                      "instruction": "sum"},
-                    {"thought": "done", "tool": "finish", "summary": "fixed"},
                 ],
-                code=["    return a + b"],
+                code=["def add(a, b):\n    return a + b\n"],
             )
             manager = RunManager(Path(tmp) / "data", gateway_factory=lambda model: gateway)
             run = manager.start(mode="run", instruction="Run it and fix failures", workspace=str(project))

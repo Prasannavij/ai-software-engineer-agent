@@ -12,6 +12,7 @@ from __future__ import annotations
 import difflib
 import fnmatch
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -39,7 +40,8 @@ TEXT_SUFFIXES = {
 }
 
 # Executables the agent may launch. Anything else is refused.
-ALLOWED_COMMANDS = {"python", "python3", "py", "pytest", "node", "npm", "npx", "pip", "uv"}
+ALLOWED_COMMANDS = {"python", "python3", "py", "pytest", "node", "npm"}
+NPM_SUBCOMMANDS = {"test", "t", "run", "start"}  # no install: the agent never adds packages
 BLOCKED_ARGS = {"-c"}  # no inline code strings; the agent should write a file
 
 
@@ -111,6 +113,7 @@ class Workspace:
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
+        baseline: dict[str, str] = {}
         if target.is_dir():
             for source in target.rglob("*"):
                 relative = source.relative_to(target)
@@ -121,7 +124,10 @@ class Workspace:
                 destination = staging / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, destination)
-        return cls(target, staging)
+                baseline[relative.as_posix()] = _sha(destination)
+        workspace = cls(target, staging)
+        workspace._baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+        return workspace
 
     def _find_python(self) -> str:
         """Prefer the project's own virtual environment, else the agent's interpreter."""
@@ -322,12 +328,14 @@ class Workspace:
         if executable in {"python", "python3", "py"}:
             if any(arg in BLOCKED_ARGS for arg in argv[1:2]):
                 raise WorkspaceError("python -c is not allowed; write a script file and run it instead.")
+            if len(argv) > 2 and argv[1] == "-m" and argv[2] in {"pip", "ensurepip", "venv", "uv"}:
+                raise WorkspaceError("Installing packages is not allowed; list them in requirements.txt instead.")
             argv[0] = self.python
         elif executable == "pytest":
             argv = [self.python, "-m", "pytest", *argv[1:]]
-        elif executable == "pip":
-            argv = [self.python, "-m", "pip", *argv[1:]]
         else:
+            if executable == "npm" and (len(argv) < 2 or argv[1] not in NPM_SUBCOMMANDS):
+                raise WorkspaceError(f"Only these npm commands are allowed: {', '.join(sorted(NPM_SUBCOMMANDS))}.")
             resolved = shutil.which(argv[0])
             if resolved:
                 argv[0] = resolved
@@ -380,11 +388,18 @@ class Workspace:
         selected = list(changes) if paths is None else [p for p in paths if p in changes]
         backup_root = Path(backup_dir).resolve()
         self.target.mkdir(parents=True, exist_ok=True)
-        applied, backups = [], []
+        baseline = self.baseline()
+        applied, backups, conflicts = [], [], []
         for relative in selected:
             destination = (self.target / relative).resolve()
             if not destination.is_relative_to(self.target):
                 continue
+            if baseline is not None:
+                now = _sha(destination) if destination.is_file() else None
+                if now != baseline.get(relative):
+                    # Someone changed this file after the agent copied it; never overwrite that.
+                    conflicts.append(relative)
+                    continue
             if destination.exists():
                 backup = backup_root / relative
                 backup.parent.mkdir(parents=True, exist_ok=True)
@@ -396,4 +411,16 @@ class Workspace:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(self.root / relative, destination)
             applied.append(relative)
-        return {"applied": applied, "backups": backups, "backup_dir": str(backup_root)}
+        return {"applied": applied, "backups": backups, "conflicts": conflicts, "backup_dir": str(backup_root)}
+
+    # -------------------------------------------------------------- baseline
+    @property
+    def _baseline_path(self) -> Path:
+        return self.root.parent / f"{self.root.name}.baseline.json"
+
+    def baseline(self) -> dict[str, str] | None:
+        """Hashes of the real project's files at the moment they were copied."""
+        try:
+            return json.loads(self._baseline_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None

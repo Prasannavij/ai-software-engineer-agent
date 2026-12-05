@@ -1,203 +1,145 @@
 # AI Software Engineer Agent
 
-An Ollama-powered software engineering assistant with a retrieval-augmented
-generation (RAG) pipeline backed by ChromaDB.
+A local coding agent that runs on small Ollama models. Give it an instruction and a
+project folder; it plans small steps, reads, searches, edits and runs code through
+tools, checks its work with real commands, and shows you a diff to approve before
+anything touches your files.
 
-## Project structure
+It is designed for **small local models** (default `qwen2.5:3b`): many small,
+verified steps instead of one big answer. Speed is traded for reliability.
+
+## Quick start
+
+```powershell
+# 1. Python dependencies (Python 3.11+)
+python -m venv venv
+venv\Scripts\python -m pip install -r requirements.txt
+
+# 2. A local model
+ollama pull qwen2.5:3b
+
+# 3. Build the web UI once (Node 20+)
+cd web; npm install; npm run build; cd ..
+
+# 4. Start the app and open http://127.0.0.1:8765
+venv\Scripts\python main.py serve
+```
+
+For UI development run `python main.py serve` and, in `web/`, `npm run dev`
+(Vite on http://localhost:5173 forwards `/api` to the Python server).
+
+## What it can do
+
+| Mode | What happens |
+| --- | --- |
+| **Create a project** | Plans one task per file (code, tests, README), writes each file, then runs syntax checks, the tests and the program, and fixes failures. |
+| **Change a project** | Plans small tasks for your instruction, edits the project, runs its tests and fixes what broke. |
+| **Run & fix** | Runs the project and its tests. If anything fails, it reads the failing code and fixes it, re-running the checks each round. |
+| **Ask a question** | Reads the project with read-only tools and answers, naming the files it used. |
+
+Every mode except *Ask* ends with a review: the changed files, a unified diff per
+file, the check results and short reviewer notes. Apply all files, a subset, or
+reject everything.
+
+There is also a headless CLI:
+
+```powershell
+venv\Scripts\python main.py run "Make the failing tests pass" --project D:\code\myproj --mode run
+venv\Scripts\python main.py run "A CLI to-do app with JSON storage" --project D:\code\todo --mode create --yes
+```
+
+## How it works
+
+```
+intake -> plan -> execute (agent loop per task) -> verify -> fix* -> review -> approval -> apply
+```
+
+* **Private working copy.** The project is copied to `.agent_store/runs/<id>/workspace`
+  (skipping `venv`, `node_modules`, `.git` and caches). All edits and commands run
+  there. Your folder changes only when you approve, and replaced files are backed up
+  to `.agent_store/runs/<id>/backups`, outside your project.
+* **One action per turn.** The model replies with one small JSON action
+  (`read_file`, `search`, `edit_file`, `write_file`, `run_command`, `run_tests`,
+  `finish`, ...), constrained by a JSON schema so it always parses.
+* **Code is written as plain text.** For `write_file`/`edit_file` the model only names
+  the file and describes the change; a second request produces the code as plain
+  text. Small models write much better code that way than escaped inside JSON.
+* **Guardrails for small models.** An edit is refused until the file was read;
+  changes that would leave a syntax error or silently drop functions are not written;
+  the project's own test files are read-only while fixing (unless you ask to change
+  tests); repeated failing edits trigger a change of approach; tests re-run after each
+  edit and the fix loop stops as soon as they pass.
+* **Deterministic verification.** Passing means real commands passed: every `.py`
+  file parses, the detected test command (pytest or unittest, or `npm test`) passes,
+  and the program starts (a program still running after 15 s, like a GUI or server,
+  counts as started). Failures are fed back with the code around each traceback line.
+* **No fake success.** If Ollama is down or the model cannot produce a usable answer,
+  the run reports it. There are no canned fallbacks.
+
+Commands the agent may run are limited to `python`, `pytest`, `node` and `npm test/run/start`,
+run without a shell, one at a time, with timeouts. `python -c`, `pip install` and
+shell operators are refused. The run uses the project's own `venv`/`.venv` Python
+when it has one.
+
+## Configuration
+
+Environment variables (or a `.env` file next to `main.py`):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SAE_MODEL` | `qwen2.5:3b` | Default chat model (each run can pick another in the UI) |
+| `OLLAMA_HOST` | `http://127.0.0.1:11434` | Ollama server |
+| `SAE_NUM_CTX` | `8192` | Context window passed to Ollama |
+| `SAE_LLM_TIMEOUT` | `600` | Seconds per model call |
+| `SAE_LLM_RETRIES` | `2` | Extra attempts after a failed call |
+| `SAE_EMBED_MODEL` | `nomic-embed-text` | Embeddings for RAG search (MCP `ask_project_question`) |
+| `SAE_DATA_DIR` | `.agent_store` | Runs, logs, working copies, indexes |
+
+## Project layout
 
 ```text
 agent/
-  __init__.py
-  llm_client.py
-  tools.py
-  harness.py
-mcp_server/
-  __init__.py
-  server.py
-rag/
-  __init__.py
-  document_loader.py
-  chunker.py
-  embeddings.py
-  vector_store.py
-  retriever.py
-chroma_db/             Persistent ChromaDB data
-main.py                MCP server entry point
-test_rag.py            RAG indexing and search example
-tests/                 Automated tests
-requirements.txt       Python dependencies
+  config.py            settings from environment variables
+  llm_gateway.py       Ollama access: retries, JSON validation, fence stripping
+  rag_agent.py         per-project semantic search (Chroma, incremental indexing)
+  engine/
+    workspace.py       staging copy, file tools, command runner, diff and apply
+    project_info.py    stack, test/run command detection, repo map
+    agent_loop.py      the one-action-per-turn tool loop and code writer
+    verify.py          syntax, tests and launch checks; failure snippets
+    pipeline.py        LangGraph graph: intake -> plan -> execute -> verify/fix -> review -> approve
+    runs.py            background runs, event log, approval, cancel
+server/app.py          FastAPI: runs, Server-Sent Events, diffs, approval, folder browser
+web/                   React + Vite UI
+mcp_server/server.py   MCP tools over the project in SAE_PROJECT_ROOT
+rag/                   loader, chunker, embeddings, Chroma store, retriever
+tests/                 offline tests (a scripted fake model; no Ollama needed)
+main.py                serve | run | mcp
 ```
 
-## MCP server
+Each run's events are stored as JSONL in `.agent_store/runs/<id>/events.jsonl`,
+so you can replay what the agent did.
 
-Start the server over stdio with:
+## Tests
 
 ```powershell
-python main.py
+venv\Scripts\python -m unittest discover -s tests -v
 ```
 
-The server provides `ask_project_question`, `list_project_files`, and
-`read_project_file` tools. The question tool uses the indexed ChromaDB documents
-and Ollama models; file tools are available independently.
+The tests use a scripted fake model, so they run without Ollama.
 
-## RAG pipeline
+## Safety notes
 
-`load_documents` reads UTF-8 Markdown, Python, and text files. `chunk_documents`
-splits them into overlapping chunks, `embed_texts` creates embeddings with the
-locally served Ollama `nomic-embed-text` model, and `Retriever` indexes and
-searches those chunks in the persistent `chroma_db/` collection.
+* The server binds to `127.0.0.1` and rejects state-changing requests from other web
+  origins. Do not expose it to a network: runs execute code on your machine.
+* The agent runs project code (tests, entry points) in the working copy with your
+  user's permissions. Review instructions and diffs as you would a colleague's.
+* Dependency installation is not automatic; if a project needs packages, install
+  them into its venv yourself.
 
-Start Ollama and ensure the embedding model is available before calling the
-default embedding function. RAG components can also be given a custom embedding
-function and vector store for testing or alternate backends.
+## Limits
 
-Run the RAG tests with:
-
-```powershell
-python -m unittest test_rag
-```
-
-## Natural-language project generation
-
-The agent can turn a plain-English request into a multi-file Python project in a
-selected workspace. Requests for Tkinter applications are translated into GUI
-acceptance criteria and a required file list, and modify mode reads the selected
-project's supported text files as implementation context. The generator accepts
-prompts such as:
-
-```text
-Create a simple Python computer vision project using OpenCV. Include webcam
-object detection, requirements.txt, README.md, and tests.
-```
-
-To launch the interactive generator CLI:
-
-```powershell
-python main.py
-```
-
-Then enter a request and choose the workspace directory. The workflow performs the following stages:
-
-1. Extract requirements, acceptance criteria, and required paths.
-2. Plan each required file and research the request or existing project.
-3. Generate complete file contents, then run deterministic checks and project review.
-4. Repair missing or invalid requirements with at most three coding attempts.
-5. Show the exact proposed file contents and diffs for user approval.
-6. Write only the approved file map with path validation, atomic writes, and backups.
-7. Run tests and report code generation, review, file writes, test results, and
-   application launch verification as separate outcomes.
-
-Tkinter projects also receive deterministic source checks and a post-approval
-smoke launch that verifies a visible window. The report remains incomplete if the
-window cannot be opened; generated code or passing unit tests alone are not
-reported as a verified application.
-
-The generated project is produced under a project-specific directory inside the
-selected workspace (for example `workspace/simple_cv_project/`).
-
-## Project generation architecture
-
-The core implementation is split into small modules:
-
-- `agent/project_generator.py` – request parsing, project-spec generation, safe file writes, test execution, and repair logic.
-- `agent/agents/file_editor.py` – workspace-aware file writing with path guardrails, atomic writes, and backups.
-- `agent/workflow.py` – LangGraph orchestration, bounded review-to-coding repair, checkpointed approval, file application, test rollback, and final status.
-- `main.py` – interactive CLI entry point plus optional MCP server mode.
-
-## Safety and rollback behavior
-
-The project generator enforces the following safeguards:
-
-- Paths are always resolved against the configured workspace root.
-- Path traversal attempts outside the workspace are rejected.
-- Existing files are never overwritten without approval.
-- Backups are created before approved updates.
-- Writes are atomic and executed in the target folder.
-- Project generation and testing can be resumed after approval using the workflow checkpointer.
-- Failed project tests restore backups and remove newly generated files.
-
-## Limitations
-
-- Project coding requires a valid local Ollama response; unavailable or malformed
-  model output is reported as an incomplete generation rather than success.
-- Tkinter launch verification requires a working desktop display; a headless
-  environment can pass unit tests while the final application status stays unverified.
-- Dependency installation is not performed automatically unless the environment permits it and the user approves the action.
-
-## Validation
-
-Run the repository test suite with:
-
-```powershell
-python -m unittest discover -s tests -v
-```
-
-The suite validates both the legacy agent functionality and the project-generation workflow in temporary workspace directories without changing the repository itself.
-
-## Streamlit dashboard
-
-Install the project dependencies and start the local web interface:
-
-```powershell
-python -m pip install -r requirements.txt
-streamlit run frontend/app.py
-```
-
-In the sidebar, enter or browse to a workspace, choose a project folder name,
-and select either **Create new project** or **Modify existing project**. Enter a
-natural-language request and start the LangGraph workflow. The dashboard streams
-node status events, then pauses at a checkpointed approval interrupt. Review the
-file list, change summaries, unified diffs, and reviewer notes before approving
-or rejecting the proposal. Rejection resumes the workflow without writing files;
-approval resumes generation, testing, and the final report.
-
-Select **Run existing project** to launch a project already inside the chosen
-workspace. The dashboard checks its README for a Python run command and otherwise
-looks for a common Python entry point such as `main.py` or `app.py`. This mode
-does not invoke project generation or edit project source files. For this mode,
-the workspace may be either the parent directory or the project directory
-itself; if you select the project directory, keep the project name equal to its
-folder name.
-
-After generation, the explorer displays the project tree and UTF-8 file contents.
-Dependency installation requires a separate explicit checkbox approval.
-Project execution is limited to Python script entry points resolved inside the
-selected project, uses argument-list subprocess execution with `shell=False`, and
-has a configurable timeout plus live stdout/stderr and a stop control. Failed
-runs can be sent to the existing debug helper; proposed changes are shown before
-explicit approval, and approved fixes are backed up before being written.
-
-The **Agent MCP / RAG tools** panel invokes the existing read-only MCP tools and
-the configured agent knowledge index. Research during project generation uses
-the existing RAG agent; it does not index or write hidden files into the selected
-workspace before approval.
-
-### Dashboard safety and limitations
-
-- Workspaces must be existing directories or have an existing parent directory
-  so the selected directory can be created.
-- Project names and generated paths are checked against the selected workspace.
-- Existing project files are only overwritten after approval and are backed up
-  by the existing file editor.
-- Tests run only after approval and are limited to the project’s unittest suite,
-  with a timeout. Test code is still executable project code; review the proposal
-  before approving it.
-- Dependency installation is never automatic. Inspect `requirements.txt` before
-  granting installation approval.
-- The Run Project control only launches Python `.py` entry points; shell commands,
-  `python -c`, and `python -m` commands are rejected.
-- Run existing project mode currently supports Python projects with README run
-  instructions or a discoverable `.py` entry point.
-- Workflow checkpoints use an in-memory checkpointer scoped to the current
-  Streamlit session. They survive reruns in that session but not server restarts
-  or a new browser session.
-- Streamlit is configured to bind to `127.0.0.1`; do not expose this execution
-  dashboard to an untrusted network.
-- Ollama must be running with the configured model available. RAG queries may
-  also require the configured embedding model and a populated local index.
-
-Dashboard and integration tests run as part of:
-
-```powershell
-python -m unittest discover -s tests -v
-```
+* A 3B model handles small projects and focused changes well; large refactors across
+  many files are beyond it. Try `gemma3:4b` or a larger coder model if you have one.
+* Verification is strongest for Python. JavaScript projects run `npm test` when a
+  test script exists, but need `node_modules` installed in the project.

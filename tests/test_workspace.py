@@ -46,11 +46,22 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse((self.target / "new.txt").exists())
         self.assertTrue((Path(self.tmp.name) / "backups" / "pkg" / "mod.py").is_file())
 
+    def test_apply_never_overwrites_files_changed_after_the_copy(self) -> None:
+        self.ws.replace_lines("pkg/mod.py", 2, 2, "    return 2")
+        (self.target / "pkg" / "mod.py").write_text("def f():\n    return 'edited by user'\n", encoding="utf-8")
+        result = self.ws.apply(None, Path(self.tmp.name) / "backups")
+        self.assertEqual(result["conflicts"], ["pkg/mod.py"])
+        self.assertIn("edited by user", (self.target / "pkg" / "mod.py").read_text(encoding="utf-8"))
+
     def test_commands_are_allowlisted(self) -> None:
         with self.assertRaises(WorkspaceError):
             self.ws.run("rm -rf /")
         with self.assertRaises(WorkspaceError):
             self.ws.run("python -c print(1)")
+        with self.assertRaises(WorkspaceError):
+            self.ws.run("python -m pip install requests")
+        with self.assertRaises(WorkspaceError):
+            self.ws.run("npm install left-pad")
         with self.assertRaises(WorkspaceError):
             self.ws.run("python a.py && python b.py")
 

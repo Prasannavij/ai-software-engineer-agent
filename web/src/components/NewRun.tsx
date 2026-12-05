@@ -90,7 +90,7 @@ export default function NewRun({ health, onStarted }: Props) {
       <label className="field">
         <span>{mode === "create" ? "Parent folder (the new project goes inside it)" : "Project folder"}</span>
         <div className="row">
-          <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="D:\\code\\my-project" />
+          <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="D:\code\my-project" />
           <button onClick={() => setPicking(true)}>Browse…</button>
         </div>
       </label>

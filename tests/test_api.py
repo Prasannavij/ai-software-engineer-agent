@@ -17,11 +17,12 @@ class ApiTests(unittest.TestCase):
         self.project = make_project(Path(self.tmp.name))
         self.gateway = FakeGateway(
             actions=[
+                {"thought": "look", "tool": "read_file", "path": "calc.py"},
                 {"thought": "fix", "tool": "edit_file", "path": "calc.py", "start_line": 2, "end_line": 2,
                  "instruction": "sum"},
                 {"thought": "done", "tool": "finish", "summary": "fixed"},
             ],
-            code=["    return a + b"],
+            code=["def add(a, b):\n    return a + b\n"],
         )
         api._manager = RunManager(Path(self.tmp.name) / "data", gateway_factory=lambda model: self.gateway)
         self.client = TestClient(api.app)

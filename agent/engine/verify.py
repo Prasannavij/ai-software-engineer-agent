@@ -99,6 +99,7 @@ def failure_snippets(workspace: Workspace, output: str, *, limit: int = 4, radiu
             locations.remove(location)
         locations.append(location)
     blocks = []
+    called: list[str] = []
     for relative, line in locations[-limit:]:  # innermost frames are last
         lines = workspace.read_text(relative).splitlines()
         start, end = max(1, line - radius), min(len(lines), line + radius)
@@ -106,7 +107,57 @@ def failure_snippets(workspace: Workspace, output: str, *, limit: int = 4, radiu
             f"{'>>' if n == line else '  '}{n:>4}| {lines[n - 1]}" for n in range(start, end + 1)
         )
         blocks.append(f"{relative} around line {line}:\n{body}")
+        if 0 < line <= len(lines):
+            called.extend(name for name in _CALL.findall(lines[line - 1]) if name not in called)
+    definitions = find_definitions(workspace, called, exclude={rel for rel, _ in locations[-limit:]})
+    if definitions:
+        blocks.append("FUNCTIONS CALLED ON THOSE LINES (likely where the bug is):\n" + definitions)
     return "\n\n".join(blocks)
+
+
+_CALL = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+_SKIP_CALLS = {"print", "len", "str", "int", "float", "list", "dict", "set", "tuple", "range", "isinstance", "super"}
+
+
+def find_definitions(workspace: Workspace, names: list[str], *, exclude: set[str], max_lines: int = 30) -> str:
+    """Source of project functions or classes with the given names (outside test files)."""
+    wanted = [n for n in names if n not in _SKIP_CALLS and not n.startswith("assert")]
+    if not wanted:
+        return ""
+    blocks = []
+    for relative in workspace.files():
+        if not relative.endswith(".py") or relative in exclude or "test" in Path(relative).name:
+            continue
+        source = workspace.read_text(relative)
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            continue
+        lines = source.splitlines()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in wanted:
+                end = min(getattr(node, "end_lineno", node.lineno) or node.lineno, node.lineno + max_lines - 1)
+                body = "\n".join(f"{n:>4}| {lines[n - 1]}" for n in range(node.lineno, end + 1))
+                blocks.append(f"{relative} lines {node.lineno}-{end}:\n{body}")
+    return "\n\n".join(blocks[:6])
+
+
+_UNITTEST_FAIL = re.compile(r"^(FAIL|ERROR): (\S+) \(([^)]+)\)", re.MULTILINE)
+_PYTEST_FAIL = re.compile(r"^(FAILED|ERROR) (\S+::\S+?)(?: - (.*))?$", re.MULTILINE)
+_ERROR_LINE = re.compile(r"^\w*(Error|Exception)\b.*$", re.MULTILINE)
+
+
+def failing_tests(output: str) -> list[str]:
+    """One line per failing test, with its error message when it can be found."""
+    found = [f"{kind}: {name} ({where})" for kind, name, where in _UNITTEST_FAIL.findall(output)]
+    found += [f"{kind}: {name}" + (f" - {message}" if message else "") for kind, name, message in _PYTEST_FAIL.findall(output)]
+    if found and not any(" - " in item for item in found):
+        # unittest: attach the error line that follows each failure header
+        sections = re.split(r"^={10,}$", output, flags=re.MULTILINE)
+        messages = [m.group(0).strip() for section in sections for m in [_ERROR_LINE.search(section)] if m]
+        if len(messages) >= len(found):
+            found = [f"{item} -> {message}" for item, message in zip(found, messages[-len(found):])]
+    return list(dict.fromkeys(found))
 
 
 def failure_report(workspace: Workspace, verification: dict) -> str:
@@ -114,6 +165,12 @@ def failure_report(workspace: Workspace, verification: dict) -> str:
     for check in verification["checks"]:
         if check["ok"]:
             continue
+        tests = failing_tests(check["output"]) if check["name"] == "tests" else []
+        if tests:
+            parts.append(
+                f"{len(tests)} FAILING TEST(S). Fix them one at a time, starting with the first:\n"
+                + "\n".join(f"  {index}. {item}" for index, item in enumerate(tests, 1))
+            )
         parts.append(f"FAILED CHECK: {check['name']} ({check['command']})\n{truncate(check['output'], 3500)}")
         snippets = failure_snippets(workspace, check["output"])
         if snippets:

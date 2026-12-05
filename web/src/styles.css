@@ -203,3 +203,8 @@ pre.diff { white-space: pre; max-height: 70vh; }
   .sidebar { display: none; }
   .progress, .changes-grid, .mode-grid { grid-template-columns: 1fr; }
 }
+
+/* Long Windows paths must wrap instead of widening the page. */
+.run-head > div:first-child { min-width: 0; }
+.run-head code, .tl code, .alert code { word-break: break-all; }
+.main { overflow-x: hidden; }

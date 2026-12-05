@@ -15,6 +15,7 @@ nodes look up by run id.
 
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -213,6 +214,23 @@ def verify_node(state: RunState) -> RunState:
     return {"verification": result, "info": info.to_dict()}
 
 
+_TEST_FILE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|[^/]*\.(test|spec)\.[jt]sx?$)")
+_EDIT_TESTS = re.compile(r"\b(update|change|edit|rewrite|modify|correct|adjust)\b[^.]{0,30}\btests?\b|\btests?\b[^.]{0,20}\b(is|are) wrong\b", re.I)
+
+
+def protected_tests(state: RunState) -> set[str]:
+    """Test files that came with the user's project, unless the request is about changing tests.
+
+    A fix must not "pass" by weakening the user's tests. Tests the agent wrote
+    during this run are not protected.
+    """
+    target = Path(state["target"])
+    if not target.is_dir() or _EDIT_TESTS.search(state["instruction"]):
+        return set()
+    original = Workspace(target, target)
+    return {path for path in original.files() if _TEST_FILE.search(path)}
+
+
 def fix_node(state: RunState) -> RunState:
     _check_cancel(state)
     ctx = _ctx(state)
@@ -221,9 +239,12 @@ def fix_node(state: RunState) -> RunState:
     workspace = _workspace(state)
     info = ProjectInfo(**state["info"])
     report = failure_report(workspace, state["verification"])
+    protected = protected_tests(state)
     task = (
-        "The checks below FAILED. Find the cause and fix it with small edits, then run the failing check again "
-        "to confirm. Fix the code under test rather than weakening the tests, unless the test itself is wrong.\n\n"
+        "The checks below FAILED. Read the failing code, find the cause and fix it with small edits. "
+        "Fix the code under test so the tests pass"
+        + (" (the project's own test files are read-only)." if protected else ".")
+        + "\n\n"
         + report
     )
     loop = AgentLoop(
@@ -234,9 +255,11 @@ def fix_node(state: RunState) -> RunState:
         context=_context_block(workspace, info),
         test_command=info.test_command,
         max_steps=16,
+        protected_paths=protected,
+        check_after_edit=True,
         is_cancelled=ctx.is_cancelled,
     )
-    outcome = loop.run(task)
+    outcome = loop.run(task, stop_when_tests_pass=True)
     ctx.emit("step_end", index=0, finished=outcome.finished, summary=outcome.summary, changed=outcome.changed_files)
     return {"fix_rounds": rounds}
 
@@ -325,7 +348,13 @@ def apply_node(state: RunState) -> RunState:
     workspace = _workspace(state)
     files = state["decision"].get("files")
     applied = workspace.apply(files, state["backup_dir"])
-    ctx.emit("applied", files=applied["applied"], backups=applied["backups"], backup_dir=applied["backup_dir"])
+    ctx.emit(
+        "applied",
+        files=applied["applied"],
+        backups=applied["backups"],
+        conflicts=applied["conflicts"],
+        backup_dir=applied["backup_dir"],
+    )
     return {"applied": applied}
 
 
@@ -346,9 +375,17 @@ def finalize_node(state: RunState) -> RunState:
     else:
         applied = state.get("applied", {}).get("applied", [])
         status = "completed" if passed else "completed_with_failures"
+        conflicts = state.get("applied", {}).get("conflicts", [])
         summary = f"Applied {len(applied)} file(s) to {state['target']}." + (
             "" if passed else " Some checks were still failing when you approved."
         )
+        if conflicts:
+            status = "completed_with_failures"
+            summary += (
+                f" Skipped {len(conflicts)} file(s) that changed in your folder while the agent worked: "
+                + ", ".join(conflicts)
+                + ". Their new versions are still in the run's working copy."
+            )
     ctx.emit("done", status=status, summary=summary)
     return {"status": status, "summary": summary}
 
