@@ -21,12 +21,40 @@ ollama pull qwen2.5:3b
 # 3. Build the web UI once (Node 20+)
 cd web; npm install; npm run build; cd ..
 
-# 4. Start the app and open http://127.0.0.1:8765
-venv\Scripts\python main.py serve
+# 4. Start the FastAPI server and open http://127.0.0.1:8765
+venv\Scripts\uvicorn server.app:app --host 127.0.0.1 --port 8765
 ```
 
-For UI development run `python main.py serve` and, in `web/`, `npm run dev`
-(Vite on http://localhost:5173 forwards `/api` to the Python server).
+`python main.py serve` does the same. The API is under `/api`, with interactive
+docs at http://127.0.0.1:8765/docs.
+
+### Development
+
+```powershell
+# Backend, restarting on code changes (a restart interrupts runs in progress)
+venv\Scripts\uvicorn server.app:app --port 8765 --reload --reload-dir agent --reload-dir server
+
+# Frontend with hot reload on http://localhost:5173 (forwards /api to :8765)
+cd web; npm run dev
+```
+
+Keep the `--reload-dir` options: without them uvicorn also watches `.agent_store`,
+where runs write their working copies, and would restart in the middle of a run.
+
+### API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/health` | Ollama reachable, models, configured default |
+| GET | `/api/runs` | Run history |
+| POST | `/api/runs` | Start a run: `{mode, instruction, workspace, project_name, model, max_fix_rounds}` |
+| GET | `/api/runs/{id}` | Run details with all events |
+| GET | `/api/runs/{id}/events?after=N` | Live events (Server-Sent Events) |
+| GET | `/api/runs/{id}/changes` | Per-file diffs of the working copy |
+| POST | `/api/runs/{id}/decision` | `{approved, files}`: apply all or some files, or reject |
+| POST | `/api/runs/{id}/cancel` | Stop after the current action |
+| DELETE | `/api/runs/{id}` | Delete a finished run and its working copy |
+| GET | `/api/fs/list?path=` | Browse folders (workspace picker) |
 
 ## What it can do
 
@@ -109,7 +137,11 @@ agent/
     verify.py          syntax, tests and launch checks; failure snippets
     pipeline.py        LangGraph graph: intake -> plan -> execute -> verify/fix -> review -> approve
     runs.py            background runs, event log, approval, cancel
-server/app.py          FastAPI: runs, Server-Sent Events, diffs, approval, folder browser
+server/
+  app.py               FastAPI app factory, lifespan, localhost-only guard, serves web/dist
+  routers/             health, runs (incl. Server-Sent Events), fs (folder picker)
+  schemas.py           request/response models
+  deps.py              shared RunManager dependency
 web/                   React + Vite UI
 mcp_server/server.py   MCP tools over the project in SAE_PROJECT_ROOT
 rag/                   loader, chunker, embeddings, Chroma store, retriever

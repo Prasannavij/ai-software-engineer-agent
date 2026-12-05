@@ -449,6 +449,14 @@ class AgentLoop:
                     f"The change was NOT applied: it would remove {', '.join(sorted(lost))} from {relative}. "
                     "Keep the existing code, or say explicitly in instruction that it must be removed."
                 )
+        if before and not relative.endswith(".py"):
+            old_lines, new_lines = len(before.splitlines()), len(after.splitlines())
+            asked = any(word in self.task.lower() + message.lower() for word in REMOVAL_WORDS)
+            if old_lines >= 6 and new_lines < old_lines // 2 and not asked:
+                raise EditRejected(
+                    f"The change was NOT applied: it would shrink {relative} from {old_lines} to {new_lines} lines. "
+                    "Keep the existing content and add to it, or say explicitly what must be removed."
+                )
         if after == before:
             raise EditRejected(f"The generated content is identical to the current {relative}; nothing changed.")
         self.workspace.write_file(relative, after)

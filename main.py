@@ -1,6 +1,7 @@
 """Command-line entry point.
 
-    python main.py serve                         start the web app (API + React UI)
+    python main.py serve [--reload]              start the web app (API + React UI); same as
+                                                 uvicorn server.app:app --host 127.0.0.1 --port 8765
     python main.py run "fix the failing tests" --project PATH [--mode run|modify|create|ask] [--yes]
     python main.py mcp                           start the MCP server over stdio
 """
@@ -91,8 +92,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
 def _cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
-    print(f"Open http://{args.host}:{args.port} in your browser.")
-    uvicorn.run("server.app:app", host=args.host, port=args.port, reload=False)
+    # Same as: uvicorn server.app:app --host 127.0.0.1 --port 8765 [--reload --reload-dir agent --reload-dir server]
+    print(f"Open http://{args.host}:{args.port} in your browser (API docs at /docs).")
+    uvicorn.run(
+        "server.app:app",
+        host=args.host,
+        port=args.port,
+        reload=args.reload,
+        reload_dirs=["agent", "server"] if args.reload else None,
+    )
     return 0
 
 
@@ -110,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     serve = sub.add_parser("serve", help="start the web app")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--reload", action="store_true", help="restart on code changes (interrupts runs in progress)")
     serve.set_defaults(func=_cmd_serve)
 
     run = sub.add_parser("run", help="run the agent headless")

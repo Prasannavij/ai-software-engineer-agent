@@ -24,11 +24,11 @@ class ApiTests(unittest.TestCase):
             ],
             code=["def add(a, b):\n    return a + b\n"],
         )
-        api._manager = RunManager(Path(self.tmp.name) / "data", gateway_factory=lambda model: self.gateway)
+        api.app.state.manager = RunManager(Path(self.tmp.name) / "data", gateway_factory=lambda model: self.gateway)
         self.client = TestClient(api.app)
 
     def tearDown(self) -> None:
-        api._manager = None
+        api.app.state.manager = None
         self.tmp.cleanup()
 
     def wait(self, run_id: str, statuses: set[str]) -> dict:
